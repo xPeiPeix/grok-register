@@ -18,7 +18,8 @@
 
 | 项 | 值 |
 |---|---|
-| API Endpoint | `http://<你的服务器IP>:18000` |
+| API Endpoint（域名，推荐） | `https://<你的子域>`（需 CF Access path bypass，见下文） |
+| API Endpoint（IP 直连，备用） | `http://<你的服务器IP>:18000` |
 | Admin 面板 | `http://<你的服务器IP>:18000/admin` |
 | 鉴权方式 | OpenAI 兼容 `Authorization: Bearer <API_KEY>` |
 | API Key 字段 | `.env` 中的 `GROK2API_API_KEY`（用于 v1 接口） |
@@ -37,7 +38,10 @@
 ### curl 示例
 
 ```bash
-export GROK_API_BASE="http://<你的服务器IP>:18000"
+# 域名调用（需 CF Access /v1/* 配 Bypass policy；或者你压根没启用 CF Access）
+export GROK_API_BASE="https://<你的子域>"
+# 或 IP 直连（绕过任何 edge 拦截，最简单）
+# export GROK_API_BASE="http://<你的服务器IP>:18000"
 export GROK_API_KEY="<填你 .env 里的 GROK2API_API_KEY>"
 
 curl "$GROK_API_BASE/v1/chat/completions" \
@@ -74,11 +78,11 @@ print(resp.choices[0].message.content)
 
 ### Cloudflare Access 注意事项
 
-如果用 CF Access 保护了 `*.<你的域名>` 整套子域，应用走域名调用会被 CF Access 重定向到登录页，**无法纯程序化调用**。三种解法任选其一：
+如果用 CF Access 保护了整域（如通配 `*.<你的域名>`），浏览器访问会被重定向到登录页，纯程序化调用会失败。三种解法任选其一：
 
-- **直连 IP+端口**：直接用 `http://<服务器IP>:18000`，绕过 CF Access（最简单）
-- **CF Access service token**：在 Zero Trust 创建 service token，请求带 `CF-Access-Client-Id` + `CF-Access-Client-Secret` 头
-- **policy 排除子域**：给 API 单独一个子域，在 CF Access policy 中排除该子域
+- **path bypass**（推荐，浏览器 OTP 保护与 API 程序化调用并存）：在 Zero Trust 新建一个 self-hosted application，hostname 选 `<你的子域>`、path 填 `v1/*`，policy 设 `Bypass + Everyone`。CF Access 按 path 具体程度匹配，`/v1/*` 走 Bypass、其他 path 继续走原通配 application 的 OTP。**应用层 `GROK2API_API_KEY` 必须设置非空强随机值兜底**，否则 = 公网无鉴权。
+- **直连 IP+端口**（最简单）：用 `http://<服务器IP>:18000`，完全绕过 CF Access；缺点是 IP 暴露、无 HTTPS、IP 换了要改外部项目。
+- **CF Access service token**（最严）：在 Zero Trust 创建 service token，请求每次带 `CF-Access-Client-Id` + `CF-Access-Client-Secret` 头，机器认证 + API_KEY 双层；缺点是每个客户端都要存这两个值。
 
 ### 安全建议
 
