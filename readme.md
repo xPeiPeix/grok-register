@@ -10,6 +10,83 @@
 - 实时查看每个任务的轮次、成功数、失败数和日志
 - 注册成功后自动把 `sso` 推入 `grok2api` 兼容接口
 
+## 在外部项目中调用 grok2api API
+
+注册成功的 sso token 会自动写入内置 grok2api，任何项目都可通过 OpenAI 兼容接口消费。
+
+### 服务端点
+
+| 项 | 值 |
+|---|---|
+| API Endpoint | `http://<你的服务器IP>:18000` |
+| Admin 面板 | `http://<你的服务器IP>:18000/admin` |
+| 鉴权方式 | OpenAI 兼容 `Authorization: Bearer <API_KEY>` |
+| API Key 字段 | `.env` 中的 `GROK2API_API_KEY`（用于 v1 接口） |
+| Admin Key 字段 | `.env` 中的 `GROK2API_APP_KEY`（用于 admin 面板/接口） |
+
+> ⚠️ **API_KEY 与 APP_KEY 是两个不同的 key**：前者给应用调 `/v1/*`，后者给管理员登录 `/admin` 与 `/v1/admin/*`。生产部署时**两个都必须在 `.env` 中设置非空强随机值**。如果 `GROK2API_API_KEY` 为空且端口对外暴露，等同于公网无鉴权——任何人都能消费你的 token 池。
+
+### 可用模型
+
+通过 `GET /v1/models` 拉最新列表；当前包含：
+
+- `grok-auto`
+- `grok-3` / `grok-3-mini` / `grok-3-thinking`
+- `grok-4` / `grok-4-thinking`
+
+### curl 示例
+
+```bash
+export GROK_API_BASE="http://<你的服务器IP>:18000"
+export GROK_API_KEY="<填你 .env 里的 GROK2API_API_KEY>"
+
+curl "$GROK_API_BASE/v1/chat/completions" \
+  -H "Authorization: Bearer $GROK_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-3",
+    "messages": [{"role":"user","content":"你好"}],
+    "stream": false
+  }'
+```
+
+### Python (OpenAI SDK 兼容)
+
+```bash
+pip install openai
+```
+
+```python
+import os
+from openai import OpenAI
+
+client = OpenAI(
+    api_key=os.environ["GROK_API_KEY"],
+    base_url=f"{os.environ['GROK_API_BASE']}/v1",
+)
+
+resp = client.chat.completions.create(
+    model="grok-3",
+    messages=[{"role": "user", "content": "你好"}],
+)
+print(resp.choices[0].message.content)
+```
+
+### Cloudflare Access 注意事项
+
+如果用 CF Access 保护了 `*.<你的域名>` 整套子域，应用走域名调用会被 CF Access 重定向到登录页，**无法纯程序化调用**。三种解法任选其一：
+
+- **直连 IP+端口**：直接用 `http://<服务器IP>:18000`，绕过 CF Access（最简单）
+- **CF Access service token**：在 Zero Trust 创建 service token，请求带 `CF-Access-Client-Id` + `CF-Access-Client-Secret` 头
+- **policy 排除子域**：给 API 单独一个子域，在 CF Access policy 中排除该子域
+
+### 安全建议
+
+- API Key 通过环境变量或 secret manager 注入，**禁止硬编码进任何源代码**
+- 公开仓库的所有示例一律用 `<YOUR_API_KEY>` 占位符
+- 真实 key 只放部署机器的 `.env`（已被 `.gitignore`）
+- 端口 `18000` 一旦对外暴露，必须确保 `GROK2API_API_KEY` 已设置非空强随机值
+
 ## 先决条件
 
 这个项目要跑通，至少要有下面 3 个外部条件：
@@ -61,6 +138,31 @@ docker compose up -d --build
 - `api.endpoint` 和 `api.token` 已经预设为容器内的 `grok2api`
 
 所以第一次部署时，你通常只需要补全临时邮箱这一组参数。
+
+## 改默认 admin/api key 的正确步骤
+
+`grok2api` 把配置持久化到 `runtime/grok2api/data/config.toml`，环境变量 `GROK2API_APP_KEY` / `GROK2API_API_KEY` **仅在首次启动且 config.toml 不存在时**作为初始值。之后再改 `.env` **不会覆盖** config.toml，必须同步两处再重启：
+
+```bash
+# 仓库根目录下
+NEW_APP_KEY="<新的强随机密码>"
+NEW_API_KEY="<新的强随机密码>"
+
+# 改 .env
+sed -i "s|^GROK2API_APP_KEY=.*|GROK2API_APP_KEY=$NEW_APP_KEY|" .env
+sed -i "s|^GROK2API_API_KEY=.*|GROK2API_API_KEY=$NEW_API_KEY|" .env
+sed -i "s|^GROK_REGISTER_DEFAULT_API_TOKEN=.*|GROK_REGISTER_DEFAULT_API_TOKEN=$NEW_APP_KEY|" .env
+
+# 同步改 config.toml
+sed -i "s|^app_key = .*|app_key = \"$NEW_APP_KEY\"|" runtime/grok2api/data/config.toml
+sed -i "s|^api_key = .*|api_key = \"$NEW_API_KEY\"|" runtime/grok2api/data/config.toml
+
+docker compose restart grok2api
+```
+
+如果 `runtime/grok2api/data/` 目录还没生成（即从未启动过 grok2api），只改 `.env` 即可，env 会在首次启动时被写入 config.toml。
+
+> ⚠️ 忽略这一步的后果：console 调用 grok2api admin 全部 401，注册成功的 token 永远不会进 grok2api token 池，调 `/v1/chat/completions` 永远返回 `No available tokens`。
 
 ## 宿主机启动方式
 
